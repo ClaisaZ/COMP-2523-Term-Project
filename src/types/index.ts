@@ -1,7 +1,12 @@
-import type { CommentRow, JokeRow } from "#/server/db/schema";
+import type { CommentRow, JokeRow } from "#/dal/db/schema";
 
-export type Joke = Pick<JokeRow, "id" | "question" | "answer" | "score"> & {
+export type Joke = Pick<
+  JokeRow,
+  "id" | "question" | "answer" | "score" | "createdByUserId"
+> & {
   comments: CommentRow["body"][];
+  canDelete?: boolean;
+  userVote?: 1 | -1 | null;
 };
 
 export interface CreateJokeInput {

@@ -4,14 +4,14 @@ import type {
   Joke,
   VoteJokeInput,
 } from "#/types";
-import { eq, sql } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import type { DbClient } from "./db/client";
-import { commentsTable, jokesTable } from "./db/schema";
+import { commentsTable, jokesTable, votesTable } from "./db/schema";
 
 export class JokeService {
-  constructor(private readonly db: DbClient) {}
+  constructor(private readonly db: DbClient) { }
 
-  async getJokes(): Promise<Joke[]> {
+  async getJokes(currentUserId: string | null): Promise<Joke[]> {
     const rows = await this.db.query.jokesTable.findMany({
       with: {
         comments: {
@@ -24,28 +24,54 @@ export class JokeService {
       orderBy: (joke, { asc }) => [asc(joke.createdAt)],
     });
 
-    return rows.map((row) => ({
-      id: row.id,
-      question: row.question,
-      answer: row.answer,
-      score: row.score,
-      comments: row.comments.map((comment) => comment.body),
-    }));
+    const jokesWithVotes = await Promise.all(
+      rows.map(async (row) => {
+        let userVote: 1 | -1 | null = null;
+
+        if (currentUserId) {
+          const existingVote = await this.db.query.votesTable.findFirst({
+            where: and(
+              eq(votesTable.jokeId, row.id),
+              eq(votesTable.userId, currentUserId),
+            ),
+          });
+
+          if (existingVote) {
+            userVote = existingVote.value as 1 | -1;
+          }
+        }
+
+        return {
+          id: row.id,
+          question: row.question,
+          answer: row.answer,
+          score: row.score,
+          createdByUserId: row.createdByUserId,
+          comments: row.comments.map((comment) => comment.body),
+          canDelete: currentUserId === row.createdByUserId,
+          userVote,
+        };
+      }),
+    );
+
+    return jokesWithVotes;
   }
 
-  async createJoke(input: CreateJokeInput): Promise<Joke> {
+  async createJoke(input: CreateJokeInput, userId: string): Promise<Joke> {
     const [insertedJoke] = await this.db
       .insert(jokesTable)
       .values({
         question: input.question.trim(),
         answer: input.answer.trim(),
         score: 0,
+        createdByUserId: userId,
       })
       .returning({
         id: jokesTable.id,
         question: jokesTable.question,
         answer: jokesTable.answer,
         score: jokesTable.score,
+        createdByUserId: jokesTable.createdByUserId,
       });
 
     if (!insertedJoke) {
@@ -55,10 +81,29 @@ export class JokeService {
     return {
       ...insertedJoke,
       comments: [],
+      canDelete: true,
+      userVote: null,
     };
   }
 
-  async voteJoke(input: VoteJokeInput): Promise<Joke> {
+  async voteJoke(input: VoteJokeInput, userId: string): Promise<Joke> {
+    const existingVote = await this.db.query.votesTable.findFirst({
+      where: and(
+        eq(votesTable.jokeId, input.id),
+        eq(votesTable.userId, userId),
+      ),
+    });
+
+    if (existingVote) {
+      throw new Error("You have already voted on this joke.");
+    }
+
+    await this.db.insert(votesTable).values({
+      jokeId: input.id,
+      userId,
+      value: input.delta,
+    });
+
     const [updatedJokeRow] = await this.db
       .update(jokesTable)
       .set({
@@ -70,6 +115,7 @@ export class JokeService {
         question: jokesTable.question,
         answer: jokesTable.answer,
         score: jokesTable.score,
+        createdByUserId: jokesTable.createdByUserId,
       });
 
     if (!updatedJokeRow) {
@@ -87,20 +133,27 @@ export class JokeService {
     const updatedJoke = {
       ...updatedJokeRow,
       comments: comments.map((comment) => comment.body),
+      canDelete: updatedJokeRow.createdByUserId === userId,
+      userVote: input.delta,
     };
 
     return updatedJoke;
   }
 
-  async deleteJoke(input: DeleteJokeInput): Promise<void> {
+  async deleteJoke(input: DeleteJokeInput, userId: string): Promise<void> {
     const result = await this.db
       .delete(jokesTable)
-      .where(eq(jokesTable.id, input.id));
+      .where(
+        and(
+          eq(jokesTable.id, input.id),
+          eq(jokesTable.createdByUserId, userId),
+        ),
+      );
 
     const wasDeleted = Number(result.rowCount ?? 0) > 0;
 
     if (!wasDeleted) {
-      throw new Error("Joke not found.");
+      throw new Error("Joke not found or you are not allowed to delete it.");
     }
   }
 }

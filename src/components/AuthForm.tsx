@@ -1,4 +1,4 @@
-import { signin, signup } from "#/serverFunctions/auth";
+import { authClient } from "#/lib/auth-client";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useState } from "react";
 import type { SubmitEventHandler } from "react";
@@ -20,27 +20,31 @@ export function AuthForm({ mode }: AuthFormProps) {
 
     const formData = new FormData(event.currentTarget);
 
-    const email = String(formData.get("email") ?? "");
-    const password = String(formData.get("password") ?? "");
+    const email = String(formData.get("email") ?? "").trim();
+    const password = String(formData.get("password") ?? "").trim();
 
     try {
       if (mode === "signup") {
-        const fullName = String(formData.get("fullName") ?? "");
+        const fullName = String(formData.get("fullName") ?? "").trim();
 
-        await signup({
-          data: {
-            fullName,
-            email,
-            password,
-          },
+        const result = await authClient.signUp.email({
+          name: fullName,
+          email,
+          password,
         });
+
+        if (result.error) {
+          throw new Error(result.error.message || "Failed to create account.");
+        }
       } else {
-        await signin({
-          data: {
-            email,
-            password,
-          },
+        const result = await authClient.signIn.email({
+          email,
+          password,
         });
+
+        if (result.error) {
+          throw new Error(result.error.message || "Failed to sign in.");
+        }
       }
 
       navigate({ to: "/" });
